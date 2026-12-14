@@ -83,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Store.shared.exportWorkLog()
         sweepTimer = Timer.scheduledTimer(withTimeInterval: 30 * 60, repeats: true) { [weak self] _ in
             self?.sweep()
+            Store.shared.exportWorkLog()
         }
 
         scheduleMidnight()

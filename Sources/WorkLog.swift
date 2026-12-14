@@ -40,15 +40,17 @@ enum WorkLog {
     }
 
     private static func render(year key: String, _ rows: [Store.SweptItem]) -> String {
-        let dropped = rows.filter { $0.outcome == .dropped }.count
+        let n = counts(rows)
         var lines = [
             "---",
             "类型: 干活记录",
             "年份: \(key)",
-            "完成: \(rows.count - dropped)",
-            "叉掉: \(dropped)",
+            "完成: \(n.done)",
+            "推进: \(n.progress)",
+            "叉掉: \(n.dropped)",
             "---",
-            "> 由 Eaves 自动生成，每有一条待办结束就会重写，手改会被覆盖。",
+            "> 由 Eaves 自动生成，每有一条待办结束、或每晚 agent 工作整理后都会重写，手改会被覆盖。",
+            "> 🤖 开头的分组来自 agent 会话的自动整理。",
         ]
         // Newest month first, and newest row first within it: at review the
         // question is almost always about the last few weeks.
@@ -72,7 +74,7 @@ enum WorkLog {
                     "| --- | --- | --- | --- | --- |",
                 ]
                 for r in byNote[name]! {
-                    let state = r.outcome == .dropped ? "✖ 叉掉" : "✅ 完成"
+                    let state = label(r.outcome)
                     let took = r.created.map { duration(r.done.timeIntervalSince($0)) } ?? "—"
                     // Numbered in the order they sat under the item. A table cell
                     // cannot hold a real list, so the numbers are plain text.
@@ -87,10 +89,29 @@ enum WorkLog {
         return lines.joined(separator: "\n") + "\n"
     }
 
-    /// "完成 3 · 叉掉 1", or just "完成 3" when nothing was dropped.
+    /// Nil is `.done`: rows written before outcomes were recorded were all
+    /// swept after a tick.
+    private static func label(_ o: Store.SweptItem.Outcome?) -> String {
+        switch o ?? .done {
+        case .done: return "✅ 完成"
+        case .dropped: return "✖ 叉掉"
+        case .progress: return "🔄 推进"
+        }
+    }
+
+    private static func counts(_ rows: [Store.SweptItem]) -> (done: Int, progress: Int, dropped: Int) {
+        let d = rows.filter { $0.outcome == .dropped }.count
+        let p = rows.filter { $0.outcome == .progress }.count
+        return (rows.count - d - p, p, d)
+    }
+
+    /// "完成 3 · 推进 2 · 叉掉 1", leaving out whatever is zero — but always
+    /// saying something, so an empty heading never reads as a typo.
     private static func tally(_ rows: [Store.SweptItem]) -> String {
-        let out = rows.filter { $0.outcome == .dropped }.count
-        return out == 0 ? "完成 \(rows.count)" : "完成 \(rows.count - out) · 叉掉 \(out)"
+        let n = counts(rows)
+        let parts = [("完成", n.done), ("推进", n.progress), ("叉掉", n.dropped)]
+            .filter { $0.1 > 0 }.map { "\($0.0) \($0.1)" }
+        return parts.isEmpty ? "完成 0" : parts.joined(separator: " · ")
     }
 
     /// Text as a table cell: a `|` would end the cell and a newline the row.

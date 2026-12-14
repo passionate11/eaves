@@ -486,6 +486,11 @@ final class Store {
     private var fileURL: URL { dir.appendingPathComponent("notes.json") }
     private var settingsURL: URL { dir.appendingPathComponent("settings.json") }
     private var sweptURL: URL { dir.appendingPathComponent("swept.json") }
+    /// Written by `eaves-agent-log`, a nightly job that reads the day's agent
+    /// sessions and sums up the work done in them. Same rows as `swept.json`,
+    /// but the job owns the file: this app only reads it, so the two never
+    /// race to rewrite each other's records.
+    private var agentLogURL: URL { dir.appendingPathComponent("agent-log.json") }
 
     private struct Settings: Codable {
         var mutedTags: [String] = []
@@ -713,7 +718,9 @@ final class Store {
     /// oldest month in the vault — and a row is a hundred-odd bytes, so years of
     /// them still make a file nobody would notice.
     struct SweptItem: Codable {
-        enum Outcome: String, Codable { case done, dropped }
+        /// `progress` only comes from the agent log: a day's work on a line of
+        /// research that moved it forward without finishing anything.
+        enum Outcome: String, Codable { case done, dropped, progress }
 
         var text: String
         var note: String
@@ -782,13 +789,30 @@ final class Store {
 
     private func archive(_ items: [SweptItem]) {
         let (encoder, decoder) = Store.sweptCoding
-        var all = (try? Data(contentsOf: sweptURL))
-            .flatMap { try? decoder.decode([SweptItem].self, from: $0) } ?? []
+        var all: [SweptItem] = []
+        if let data = try? Data(contentsOf: sweptURL) {
+            // A file that is there but will not decode is history this build
+            // cannot read, not an empty history. Writing over it would replace
+            // every past record with this one batch, so keep it aside first.
+            if let old = try? decoder.decode([SweptItem].self, from: data) {
+                all = old
+            } else {
+                let aside = dir.appendingPathComponent(
+                    "swept.json.unreadable-\(Int(Date().timeIntervalSince1970))")
+                try? FileManager.default.copyItem(at: sweptURL, to: aside)
+            }
+        }
         all.append(contentsOf: items)
         if let data = try? encoder.encode(all) {
             try? data.write(to: sweptURL, options: .atomic)
         }
-        WorkLog.export(all)
+        WorkLog.export(all + agentLog())
+    }
+
+    private func agentLog() -> [SweptItem] {
+        let (_, decoder) = Store.sweptCoding
+        return (try? Data(contentsOf: agentLogURL))
+            .flatMap { try? decoder.decode([SweptItem].self, from: $0) } ?? []
     }
 
     /// For rows leaving the list some other way than the sweep: the × on a row,
@@ -815,14 +839,15 @@ final class Store {
         if !gone.isEmpty { archive(gone) }
     }
 
-    /// Rebuilds the vault files from `swept.json`, for launch: picks up the
-    /// history written before the export existed, and a vault that was missing
-    /// last time.
+    /// Rebuilds the vault files from `swept.json` and the agent log. Run at
+    /// launch, which picks up a vault that was missing last time, and on the
+    /// sweep timer, which is how a new night's agent log reaches the vault.
+    /// Cheap when nothing changed: `WorkLog` leaves identical files alone.
     func exportWorkLog() {
         let (_, decoder) = Store.sweptCoding
         let all = (try? Data(contentsOf: sweptURL))
             .flatMap { try? decoder.decode([SweptItem].self, from: $0) } ?? []
-        WorkLog.export(all)
+        WorkLog.export(all + agentLog())
     }
 
     var allTags: [String] {
